@@ -1,0 +1,21 @@
+# Secrets and runtime data
+.env
+.env.*
+!.env.example
+data/
+.codegraph/
+*.log
+*.lock
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv-1/
+
+# Editor
+.vscode/
+
+# Local Power BI automation scripts
+refresh_powerbi.ps1
+setup_scheduler.ps1
