@@ -1,0 +1,125 @@
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from config import SDP_API_KEY, SDP_API_URL
+
+HTDV_GROUPS = {
+    "L1.SERVICEDESK.BS12",
+    "L1.SERVICEDESK.TC",
+    "L1.SERVICEDESK",
+}
+PAGE_SIZE = 100
+
+
+def get_history(ticket_id):
+    histories = []
+    start_index = 1
+    url = f"{SDP_API_URL.rstrip('/')}/{ticket_id}/history"
+    headers = {"authtoken": SDP_API_KEY}
+
+    while True:
+        input_data = json.dumps(
+            {"list_info": {"row_count": PAGE_SIZE, "start_index": start_index}},
+            separators=(",", ":"),
+        )
+        response = requests.get(
+            url,
+            headers=headers,
+            params={"input_data": input_data},
+            timeout=30,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        histories.extend(payload.get("history", []))
+
+        page_info = payload.get("list_info", {})
+        if not page_info.get("has_more_rows", False):
+            break
+        start_index += PAGE_SIZE
+
+    return histories
+
+
+def _group_name(value):
+    return str(value or "").strip().upper()
+
+
+def find_transfers(histories):
+    transfers = []
+    for history in histories:
+        actor = history.get("by") or {}
+        for change in history.get("diff") or []:
+            if str(change.get("field", "")).strip().lower() != "group":
+                continue
+
+            previous_group = change.get("previous_value")
+            current_group = change.get("current_value")
+            if (
+                _group_name(previous_group) in HTDV_GROUPS
+                and _group_name(current_group)
+                and _group_name(current_group) not in HTDV_GROUPS
+            ):
+                technician = next(
+                    (
+                        item.get("current_value")
+                        for item in history.get("diff") or []
+                        if str(item.get("field", "")).strip().lower() == "technician"
+                    ),
+                    None,
+                )
+                transfers.append(
+                    {
+                        "time": (history.get("time") or {}).get("display_value"),
+                        "actor": actor.get("name"),
+                        "email": actor.get("email_id"),
+                        "from_group": previous_group,
+                        "to_group": current_group,
+                        "technician": technician,
+                        "operation": history.get("operation_name") or history.get("operation"),
+                    }
+                )
+
+    return sorted(
+        transfers,
+        key=lambda item: item["time"] or "",
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Identify who transferred a ticket from HTDV to another group."
+    )
+    parser.add_argument("ticket_id", nargs="?", default="35698")
+    ticket_id = parser.parse_args().ticket_id.strip()
+
+    try:
+        histories = get_history(ticket_id)
+    except requests.RequestException as exc:
+        parser.exit(1, f"Khong tai duoc Activity log ticket {ticket_id}: {exc}\n")
+    except (ValueError, KeyError) as exc:
+        parser.exit(1, f"Phan hoi Activity log khong hop le: {exc}\n")
+
+    transfers = find_transfers(histories)
+    print(f"Ticket {ticket_id}: {len(transfers)} lan chuyen tu HTDV xuong don vi xu ly")
+    if not transfers:
+        print("Khong tim thay diff Group tu mot nhom HTDV sang nhom khac.")
+        return
+
+    for number, transfer in enumerate(transfers, 1):
+        print(f"\nLan chuyen {number} - {transfer['time'] or 'khong co thoi gian'}")
+        print(f"Nguoi chuyen: {transfer['actor'] or 'khong ro'}")
+        if transfer["email"]:
+            print(f"Email: {transfer['email']}")
+        print(f"Nhom: {transfer['from_group']} -> {transfer['to_group']}")
+        if transfer["technician"]:
+            print(f"Technician duoc gan: {transfer['technician']}")
+        print(f"Hoat dong: {transfer['operation']}")
+
+
+if __name__ == "__main__":
+    main()

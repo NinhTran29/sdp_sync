@@ -1,0 +1,124 @@
+#Script này nhằm cập nhật file CSV hiện tại bằng cách xóa các ticket thừa và thêm các ticket bị thiếu từ API SDP.
+import requests
+import pandas as pd
+import json
+import csv as csv_module
+import time
+import os
+from pathlib import Path
+from datetime import datetime
+from dotenv import load_dotenv
+
+API_URL = "https://sdp.evn.com.vn/api/v3/requests"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DATA_RAW = PROJECT_ROOT / "data" / "raw"
+load_dotenv(PROJECT_ROOT / ".env")
+API_KEY = os.getenv("SDP_API_KEY")
+if not API_KEY:
+    raise RuntimeError("Missing required environment variable: SDP_API_KEY")
+OUTPUT = DATA_RAW / "sdp_data.csv"
+
+def safe_get(obj, *keys):
+    for key in keys:
+        if obj is None or not isinstance(obj, dict):
+            return None
+        obj = obj.get(key)
+    return obj
+
+def parse_sdp_date(val):
+    if not val or str(val).strip() in ("None","nan",""): return None
+    for fmt in ["%d/%m/%Y %I:%M %p","%d/%m/%Y %H:%M",
+                "%Y-%m-%d %H:%M:%S","%Y-%m-%d %H:%M",
+                "%d-%m-%y %H:%M:%S","%d-%m-%y %H:%M"]:
+        try: return datetime.strptime(str(val).strip(), fmt).strftime("%Y-%m-%d %H:%M:%S")
+        except: continue
+    return None
+
+def flatten(r):
+    ct = parse_sdp_date(safe_get(r,"created_time","display_value"))
+    dt = parse_sdp_date(safe_get(r,"due_by_time","display_value"))
+    return {
+        "Request ID":               r.get("id"),
+        "Subject":                  r.get("subject"),
+        "Request Mode":             safe_get(r,"mode","name"),
+        "Service Category":         safe_get(r,"service_category","name"),
+        "Category":                 safe_get(r,"category","name"),
+        "Subcategory":              safe_get(r,"subcategory","name"),
+        "Item":                     safe_get(r,"item","name"),
+        "Requester":                safe_get(r,"requester","name"),
+        "Technician":               safe_get(r,"technician","name"),
+        "Group":                    safe_get(r,"group","name"),
+        "Request Status":           safe_get(r,"status","name"),
+        "Priority":                 safe_get(r,"priority","name"),
+        "Site":                     safe_get(r,"site","name"),
+        "Created By":               safe_get(r,"created_by","name"),
+        "SLA":                      safe_get(r,"sla","name"),
+        "Overdue Status":           "TRUE" if r.get("is_overdue") else "FALSE",
+        "Created Time":             ct,
+        "DueBy Time":               dt,
+        "Resolved Time":            parse_sdp_date(safe_get(r,"resolved_time","display_value")),
+        "Completed Time":           parse_sdp_date(safe_get(r,"completed_time","display_value")),
+        "Onhold time":              parse_sdp_date(safe_get(r,"onhold_time","display_value")),
+        "Time Elapsed":             safe_get(r,"time_elapsed","display_value"),
+        "Last Updated Time":        parse_sdp_date(safe_get(r,"last_updated_time","display_value")),
+        "SLA resolution time":      round((datetime.strptime(dt,"%Y-%m-%d %H:%M:%S") -
+                                    datetime.strptime(ct,"%Y-%m-%d %H:%M:%S")).total_seconds()/3600,2)
+                                    if ct and dt else None,
+        "Phân loại":                safe_get(r,"udf_fields","udf_pick_2712"),
+        "Phân loại chi tiết":       safe_get(r,"udf_fields","udf_pick_2713"),
+        "Lý do Onhold":             safe_get(r,"udf_fields","udf_pick_3908"),
+        "Issue trùng lặp":          safe_get(r,"udf_fields","udf_pick_2714"),
+        "Trạng thái theo 5249":     safe_get(r,"udf_fields","udf_pick_4504"),
+        "Đơn vị khách hàng cấp 1": safe_get(r,"udf_fields","udf_pick_2706"),
+        "Đơn vị khách hàng cấp 2": safe_get(r,"udf_fields","udf_pick_2707"),
+    }
+
+# Danh sach can xu ly
+missing_ids = ['43693','43694','43695','43696','43697','43698','43700','43701',
+               '43702','43703','43705','43706','43707','43708','43709','43710',
+               '43711','43712','43713','43714','43715','43716','43717','43718',
+               '43719','43720','43721','43722','43723','43724','43725','43726',
+               '43727','43728']
+
+with open(DATA_RAW / "sdp_all_ids.json") as f:
+    sdp_ids = set(json.load(f))
+
+# Buoc 1: Fetch 34 tickets bi thieu
+print(f"Dang fetch {len(missing_ids)} tickets bi thieu...")
+new_rows = []
+for i, tid in enumerate(missing_ids, 1):
+    resp = requests.get(
+        f"{API_URL}/{tid}",
+        headers={"authtoken": API_KEY},
+        timeout=30
+    )
+    if resp.status_code == 200:
+        detail = resp.json().get("request", {})
+        new_rows.append(flatten(detail))
+        print(f"  [{i}/{len(missing_ids)}] Ticket {tid}: OK")
+    else:
+        print(f"  [{i}/{len(missing_ids)}] Ticket {tid}: HTTP {resp.status_code}")
+    time.sleep(0.5)
+
+# Buoc 2: Doc CSV hien tai
+df = pd.read_csv(OUTPUT, dtype=str)
+print(f"\nCSV cu: {len(df)} ban ghi")
+
+# Buoc 3: Xoa 6 tickets thua
+csv_ids = set(df["Request ID"].tolist())
+extra   = csv_ids - sdp_ids
+if extra:
+    df = df[~df["Request ID"].isin(extra)]
+    print(f"Da xoa {len(extra)} tickets thua: {sorted(extra)}")
+
+# Buoc 4: Them 34 tickets moi
+if new_rows:
+    new_df   = pd.DataFrame(new_rows)
+    combined = pd.concat([df, new_df], ignore_index=True)
+    combined = combined.drop_duplicates(subset=["Request ID"], keep="last")
+    combined["Request ID"] = pd.to_numeric(combined["Request ID"], errors="coerce").astype("Int64")
+    combined = combined.sort_values("Request ID", ascending=False).reset_index(drop=True)
+    combined.to_csv(OUTPUT, index=False, encoding="utf-8-sig",
+                    quoting=csv_module.QUOTE_NONNUMERIC)
+    print(f"CSV moi: {len(combined)} ban ghi")
+    print(f"Ket qua: them {len(new_rows)} | xoa {len(extra)} | tong {len(combined)}")
