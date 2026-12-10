@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string]$LogPath
 )
@@ -28,6 +28,12 @@ $description.Text = "Hiển thị $maxLines dòng gần nhất; bản ghi mới 
 $description.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 $description.Dock = [System.Windows.Forms.DockStyle]::Fill
 
+$autoRefresh = New-Object System.Windows.Forms.CheckBox
+$autoRefresh.Text = "Tự động cập nhật"
+$autoRefresh.Checked = $true
+$autoRefresh.AutoSize = $true
+$autoRefresh.Dock = [System.Windows.Forms.DockStyle]::Right
+
 $logView = New-Object System.Windows.Forms.RichTextBox
 $logView.Dock = [System.Windows.Forms.DockStyle]::Fill
 $logView.ReadOnly = $true
@@ -43,18 +49,29 @@ function Update-LogView {
         $logView.SelectionStart = 0
         $logView.SelectionLength = 0
         $logView.ScrollToCaret()
+        $updatedAt = Get-Date -Format "HH:mm:ss"
+        $description.Text = "Hiển thị $maxLines dòng gần nhất; mới nhất ở đầu — cập nhật lúc $updatedAt"
     } catch {
-        [System.Windows.Forms.MessageBox]::Show(
-            "Không thể đọc nhật ký:`n$($_.Exception.Message)",
-            "SDP Sync",
-            [System.Windows.Forms.MessageBoxButtons]::OK,
-            [System.Windows.Forms.MessageBoxIcon]::Error
-        ) | Out-Null
+        $description.Text = "Không thể cập nhật nhật ký: $($_.Exception.Message)"
     }
 }
 
 $refreshButton.Add_Click({ Update-LogView })
+$refreshTimer = New-Object System.Windows.Forms.Timer
+$refreshTimer.Interval = 10000
+$refreshTimer.Add_Tick({
+    if ($autoRefresh.Checked) {
+        Update-LogView
+    }
+})
+$form.Add_FormClosed({
+    $refreshTimer.Stop()
+    $refreshTimer.Dispose()
+})
+$refreshTimer.Start()
+
 $toolbar.Controls.Add($description)
+$toolbar.Controls.Add($autoRefresh)
 $toolbar.Controls.Add($refreshButton)
 $form.Controls.Add($logView)
 $form.Controls.Add($toolbar)

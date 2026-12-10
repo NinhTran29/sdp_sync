@@ -20,18 +20,17 @@ if (Test-Path -LiteralPath $venvPython) {
 }
 
 switch ($Mode) {
-    "incremental" { $pythonArguments = "--run-once --notify-start" }
-    "reconcile" { $pythonArguments = "--reconcile --notify-start" }
-    "audit" { $pythonArguments = "--reconcile-ids" }
+    "incremental" { $pythonArguments = @("--run-once", "--notify-start") }
+    "reconcile" { $pythonArguments = @("--reconcile", "--notify-start") }
+    "audit" { $pythonArguments = @("--reconcile-ids") }
 }
 
-$argumentLine = "`"$pythonScript`" $pythonArguments"
-$process = Start-Process `
-    -FilePath $python `
-    -ArgumentList $argumentLine `
-    -WorkingDirectory $projectRoot `
-    -WindowStyle Hidden `
-    -Wait `
-    -PassThru
+Push-Location -LiteralPath $projectRoot
+try {
+    & $python $pythonScript @pythonArguments
+    $exitCode = $LASTEXITCODE
+} finally {
+    Pop-Location
+}
 
-exit $process.ExitCode
+exit $exitCode
