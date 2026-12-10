@@ -4,6 +4,7 @@ import pandas as pd
 import time
 import os
 import shutil
+import subprocess
 import schedule
 from datetime import datetime
 from config import (
@@ -63,6 +64,48 @@ def log(msg):
     print(line)
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(line + "\n")
+
+
+def notify_task_started(reconcile=False):
+    if os.name != "nt":
+        return
+
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    notification_script = os.path.join(
+        project_root, "scripts", "show_sync_notification.ps1"
+    )
+    task_name = "Reconcile" if reconcile else "Incremental"
+    command = [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        notification_script,
+        "-Title",
+        f"SDP Sync - {task_name}",
+        "-Message",
+        f"Task {task_name} đang chạy. Bấm thông báo để mở nhật ký.",
+        "-LogPath",
+        LOG_FILE,
+    ]
+
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as notification_log:
+            subprocess.Popen(
+                command,
+                cwd=project_root,
+                stdin=subprocess.DEVNULL,
+                stdout=notification_log,
+                stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    except OSError as exc:
+        log(f"Khong the khoi tao thong bao Windows: {exc}")
+
 
 def safe_get(obj, *keys):
     for key in keys:
@@ -772,7 +815,7 @@ def reconcile_ids():
 # -------------------------------------------------------
 # HAM CHINH
 # -------------------------------------------------------
-def fetch_all(full_sync=False, reconcile=False):
+def fetch_all(full_sync=False, reconcile=False, notify_start=False):
     if not _acquire_lock(wait_for_lock=reconcile):
         return False
 
@@ -782,6 +825,8 @@ def fetch_all(full_sync=False, reconcile=False):
         log("=" * 50)
         mode = "FULL SYNC" if full_sync else "ACTIVE TICKET RECONCILIATION" if reconcile else "INCREMENTAL SYNC"
         log(f"Bat dau {mode}...")
+        if notify_start:
+            notify_task_started(reconcile=reconcile)
         sync_started_ms = int(datetime.now().timestamp() * 1000)
 
         existing_df = pd.DataFrame()
@@ -1216,6 +1261,11 @@ def main(argv=None):
         action="store_true",
         help="Compare the CSV ticket IDs against the complete SDP ID list",
     )
+    parser.add_argument(
+        "--notify-start",
+        action="store_true",
+        help="Show a Windows notification when a scheduled sync starts",
+    )
     args = parser.parse_args(argv)
 
     if args.backfill_history:
@@ -1224,7 +1274,11 @@ def main(argv=None):
         return 0 if reconcile_ids() else 1
 
     if args.run_once or args.full_sync or args.reconcile:
-        fetch_all(full_sync=args.full_sync, reconcile=args.reconcile)
+        fetch_all(
+            full_sync=args.full_sync,
+            reconcile=args.reconcile,
+            notify_start=args.notify_start,
+        )
         return 0
 
     if not os.path.exists(OUTPUT):
